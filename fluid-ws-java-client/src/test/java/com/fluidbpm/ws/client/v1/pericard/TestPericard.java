@@ -85,6 +85,7 @@ import static org.bouncycastle.jce.provider.BouncyCastleProvider.PROVIDER_NAME;
  */
 @Log
 public class TestPericard extends ABaseTestASNDER {
+    private PericardTlsFixture externalHsmTls;
     private String lastKeystoreOrg;
     private String lastKeystoreAlias;
     private String lastHostAlias;
@@ -108,6 +109,8 @@ public class TestPericard extends ABaseTestASNDER {
     @Override
     @Before
     public void init() {
+        // Validate external TLS inputs before any workflow can create an HSM fixture.
+        this.externalHsmTls = PericardTlsFixture.configured();
         super.init();
         if (Boolean.getBoolean("fluid.test.pericard.required")) {
             TestCase.assertFalse("Pericard CI requires a live Fluid connection", this.isConnectionInValid);
@@ -213,13 +216,21 @@ public class TestPericard extends ABaseTestASNDER {
             // 2. REQUEST KEYSTORE:
             String ksType = "PKCS12", ksPass = "testpass", keyPass = "testkey";
             byte[] keystoreBytes;
+            int expectedKeystoreEntries = 3;
             try {
-                char[] ksPassChars = ksPass.toCharArray();
-                keystoreBytes = KeystoreTestUtil.testKeystore(
-                        ksType, ksPassChars, keyPass.toCharArray()
-                );
+                if (this.externalHsmTls != null) {
+                    // Import the client identity and server trust exported from this job's HSM image.
+                    ksPass = this.externalHsmTls.password();
+                    keyPass = ksPass;
+                    keystoreBytes = this.externalHsmTls.bytes();
+                    expectedKeystoreEntries = this.externalHsmTls.entryCount();
+                } else {
+                    keystoreBytes = KeystoreTestUtil.testKeystore(
+                            ksType, ksPass.toCharArray(), keyPass.toCharArray()
+                    );
+                }
 
-                String type = KeystoreUtil.detectKeystoreType(keystoreBytes, ksPassChars);
+                String type = KeystoreUtil.detectKeystoreType(keystoreBytes, ksPass.toCharArray());
                 TestCase.assertEquals(ksType, type);
             } catch (Exception e) {
                 log.severe("Failed to create keystore: "+e.getMessage());
@@ -264,7 +275,7 @@ public class TestPericard extends ABaseTestASNDER {
 
             List<Form> tableRecords = this.tableRecords(derClient, ksReqById.getForm(), null);
             TestCase.assertNotNull(tableRecords);
-            TestCase.assertEquals(3, tableRecords.size());
+            TestCase.assertEquals(expectedKeystoreEntries, tableRecords.size());
 
             // Now we have to approve the Keystore.
             List<Form> descKSReq = sqlUtl.getDescendants(
@@ -1995,8 +2006,10 @@ character to be even.
         // must not be lost through an out-of-date ASN.1 choice dictionary.
         try (FormContainerClient forms = new FormContainerClient(BASE_URL, ADMIN_SERVICE_TICKET)) {
             // A communication keystore opts the runner into TLS, even without Use TLS.
-            // Only the explicitly selected loopback CI simulator uses plain TCP.
+            // External TLS fixtures always retain this association; plain TCP is a legacy opt-in.
             boolean loopbackSimulator = Boolean.getBoolean("fluid.test.pericard.hsm.loopbackSimulator");
+            TestCase.assertFalse("External HSM TLS must retain its communication keystore",
+                    this.externalHsmTls != null && loopbackSimulator);
             String host = System.getProperty("fluid.test.pericard.hsm.host", "127.0.0.1");
             if (loopbackSimulator) {
                 TestCase.assertEquals("The plain TCP simulator must remain on loopback", "127.0.0.1", host);
