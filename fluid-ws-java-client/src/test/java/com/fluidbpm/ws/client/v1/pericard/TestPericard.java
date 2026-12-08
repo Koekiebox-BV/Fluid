@@ -93,6 +93,7 @@ public class TestPericard extends ABaseTestASNDER {
     private String lastDek;
     private String lastSdek;
     private String lastBdk;
+    private final List<Long> lastImportedTerminalIds = new ArrayList<>();
     private String lastPgpKeypair;
     private String lastPgpPublicKey;
     private String lastAsymKeyPairAlias;
@@ -854,6 +855,11 @@ public class TestPericard extends ABaseTestASNDER {
                     this.lastHostAlias,
                     keyUsage
             );
+            // The terminal IPEK action uses the double-length TDES BDK-1 profile.
+            generateKeyRequest.getForm().setFieldValue("HSM Key Algorithm",
+                    new MultiChoice("Double Length DES Key"), Field.Type.MultipleChoice);
+            generateKeyRequest.getForm().setFieldValue("HSM Key Mode of Use",
+                    new MultiChoice("Derive Other Keys"), Field.Type.MultipleChoice);
 
             List<Long> createdIdsGenHsmKeyReq = this.submitCycle(
                     payPop, itemCount, threadCount, flowNameGenHsmKey, viewCheckerGenKey,
@@ -1195,6 +1201,7 @@ public class TestPericard extends ABaseTestASNDER {
 
     private void runTerminalMasterKeyImport(boolean encrypted) {
         if (this.isConnectionInValid) return;
+        this.lastImportedTerminalIds.clear();
 
         if (UtilGlobal.isBlank(this.lastZmk)) {
             // 1. We need a BDK
@@ -1421,6 +1428,7 @@ public class TestPericard extends ABaseTestASNDER {
                         TestCase.assertNotNull(itm.getFieldValueAsString("Organisation"));
                         TestCase.assertNotNull(itm.getFieldValueAsString("Device Manufacturer"));
                         TestCase.assertNotNull(itm.getFieldValueAsString("Device Model"));
+                        this.lastImportedTerminalIds.add(itm.getId());
                         TableField tblFieldTmkEntries = itm.getFieldValueAsTableField("TMK Entries");
                         TestCase.assertNotNull(tblFieldTmkEntries);
                         TestCase.assertNotNull(tblFieldTmkEntries.getTableRecords());
@@ -1459,8 +1467,6 @@ public class TestPericard extends ABaseTestASNDER {
              KCV
              Key Set Identifier (KSI): [303950] (6)
              */
-
-    //TODO 2.3. Gen IPEK (SRED/PIN)
 
     //TODO 3. Gen PGP
     //TODO 4. Add PGP for Organization
@@ -1514,6 +1520,143 @@ character to be even.
     @Test
     public void testImportKeyTMKs() {
         runTerminalMasterKeyImport(false);
+    }
+
+    /** Exercises the registered action and checks persisted table rows through a separate read. */
+    @Test
+    public void testGenerateDukptKeyAndExportUnderTmkPersistsTerminalEntry() {
+        if (this.isConnectionInValid) return;
+
+        this.testGenerateKeyBDK();
+        this.runTerminalMasterKeyImport(false);
+        TestCase.assertEquals("Expected two imported terminal fixtures", 2, this.lastImportedTerminalIds.size());
+
+        try (WebSocketASNDERClient derClient = new WebSocketASNDERClient(
+                BASE_URL, ADMIN_SERVICE_TICKET_HEX, TimeUnit.SECONDS.toMillis(60));
+             FormContainerClient forms = new FormContainerClient(BASE_URL, ADMIN_SERVICE_TICKET);
+             FormDefinitionClient definitions = new FormDefinitionClient(BASE_URL, ADMIN_SERVICE_TICKET);
+             UserQueryClient queries = new UserQueryClient(BASE_URL, ADMIN_SERVICE_TICKET)) {
+            Long ipekDefinitionId = definitions.getFormDefinitionByName("IPEK Entry under TMK").getId();
+            TestCase.assertNotNull("The Pericard migration must install the TMK IPEK definition", ipekDefinitionId);
+            Long tmkDefinitionId = definitions.getFormDefinitionByName("TMK Entry").getId();
+            Long terminalId = this.lastImportedTerminalIds.get(0);
+            Form terminal = forms.getFormContainerById(terminalId);
+            List<Form> tmks = this.tableRecords(derClient, terminal, tmkDefinitionId);
+            TestCase.assertEquals("Expected one imported TMK on the terminal", 1, tmks.size());
+            Form tmk = tmks.get(0);
+            Form otherTerminal = forms.getFormContainerById(this.lastImportedTerminalIds.get(1));
+            Form otherTerminalTmk = this.tableRecords(derClient, otherTerminal, tmkDefinitionId).get(0);
+
+            List<FluidItem> bdks = formsByAliasAndType(queries, this.lastBdk, "DUKPT Base Derivation Key");
+            TestCase.assertEquals("Expected one BDK fixture", 1, bdks.size());
+            Long bdkId = bdks.get(0).getForm().getId();
+            // Fix the derivation identifiers so the resulting initial KSN has an independent expectation.
+            updateFixtureFields(forms, bdkId, new Field("Key Set Identifier", "303950", Field.Type.Text));
+            Form bdk = forms.getFormContainerById(bdkId);
+            updateFixtureFields(forms, terminalId,
+                    new Field("Device ID", "12342468", Field.Type.Text),
+                    new Field("IPEK Purpose", new MultiChoice("PIN"), Field.Type.MultipleChoice),
+                    new Field("BDK Alias", new MultiChoice(), Field.Type.MultipleChoice),
+                    new Field("TMK Entry ID", tmk.getId(), Field.Type.Decimal));
+
+            // A missing BDK must fail without leaving a partial IPEK row behind.
+            terminal = forms.getFormContainerById(terminalId);
+            TestCase.assertTrue(UtilGlobal.isBlank(terminal.getFieldValueAsString("BDK Alias")));
+            assertIpekActionRejected(derClient, terminal, "BDK");
+            TestCase.assertTrue(ipekEntries(derClient, terminal, ipekDefinitionId).isEmpty());
+
+            // A valid key from a different terminal must never be accepted as this terminal's TMK.
+            updateFixtureFields(forms, terminalId,
+                    new Field("BDK Alias", new MultiChoice(this.lastBdk), Field.Type.MultipleChoice),
+                    new Field("TMK Entry ID", otherTerminalTmk.getId(), Field.Type.Decimal));
+            terminal = forms.getFormContainerById(terminalId);
+            assertIpekActionRejected(derClient, terminal, "TMK");
+            TestCase.assertTrue(ipekEntries(derClient, terminal, ipekDefinitionId).isEmpty());
+
+            updateFixtureFields(forms, terminalId,
+                    new Field("TMK Entry ID", tmk.getId(), Field.Type.Decimal));
+            terminal = forms.getFormContainerById(terminalId);
+            CustomWebAction result = this.execCustomAction(derClient, derClient.requestFullPayloadPopulate(),
+                    new CustomWebAction(terminal, "Generate DUKPT Key and Export Under TMK"));
+            TestCase.assertNotNull(result);
+            TestCase.assertNotNull(result.getForm());
+            TestCase.assertEquals(terminalId, result.getForm().getId());
+
+            // Do not save the action response: the action itself must have persisted the new child.
+            Form reloadedTerminal = forms.getFormContainerById(terminalId);
+            List<Form> entries = ipekEntries(derClient, reloadedTerminal, ipekDefinitionId);
+            TestCase.assertEquals("The web action must persist exactly one IPEK entry", 1, entries.size());
+            Form ipek = forms.getFormContainerById(entries.get(0).getId());
+            TestCase.assertEquals("IPEK Entry under TMK", ipek.getFormType());
+            TestCase.assertEquals(this.lastBdk, ipek.getFieldValueAsString("BDK Alias"));
+            TestCase.assertEquals(bdkId, ipek.getFieldValueAsLong("BDK Form ID"));
+            TestCase.assertEquals("PIN", ipek.getFieldValueAsString("IPEK Purpose"));
+            TestCase.assertEquals("12342468", ipek.getFieldValueAsString("Device ID"));
+            TestCase.assertEquals("F30395012342468", ipek.getFieldValueAsString("Initial Key Serial Number"));
+            TestCase.assertEquals(tmk.getId(), ipek.getFieldValueAsLong("TMK Entry ID"));
+            TestCase.assertEquals(tmk.getFieldValueAsString("Key Check Value"),
+                    ipek.getFieldValueAsString("TMK Key Check Value"));
+            TestCase.assertEquals("TDES", ipek.getFieldValueAsString("DUKPT Algorithm"));
+            TestCase.assertEquals("Generated", ipek.getFieldValueAsString("Provisioning Status"));
+            TestCase.assertEquals(this.lastHostAlias, ipek.getFieldValueAsString("Key Generation Host"));
+            TestCase.assertEquals(bdk.getFieldValueAsString("LMK Mode"), ipek.getFieldValueAsString("LMK Mode"));
+            TestCase.assertEquals(bdk.getFieldValueAsString("LMK Identifier"),
+                    ipek.getFieldValueAsString("LMK Identifier"));
+            TestCase.assertTrue("Missing LMK-protected IPEK", UtilGlobal.isNotBlank(ipek.getFieldValueAsString("Key Under LMK")));
+            TestCase.assertTrue("Missing TMK-protected IPEK", UtilGlobal.isNotBlank(ipek.getFieldValueAsString("Key Under TMK")));
+            TestCase.assertTrue("Missing IPEK check value", UtilGlobal.isNotBlank(ipek.getFieldValueAsString("Key Check Value")));
+            TestCase.assertEquals(Field.Type.TextEncrypted, ipek.getField("Key Under LMK").getTypeAsEnum());
+            TestCase.assertEquals(Field.Type.TextEncrypted, ipek.getField("Key Under TMK").getTypeAsEnum());
+            for (String rsaField : new String[]{"Encrypted IPEK", "IPEK Signature", "IPEK Initialization Value", "IPEK Export Method"}) {
+                TestCase.assertNull("TMK entries must not include RSA/export-method fields", ipek.getField(rsaField));
+            }
+            TableField linkedEntries = reloadedTerminal.getFieldValueAsTableField("IPEK Entries under TMK");
+            TestCase.assertNotNull("The IPEK must be linked through the terminal's dedicated table", linkedEntries);
+            TestCase.assertNotNull(linkedEntries.getTableRecords());
+            TestCase.assertTrue(linkedEntries.getTableRecords().stream().anyMatch(row -> ipek.getId().equals(row.getId())));
+            TestCase.assertEquals("IPEK generation must retain the existing TMK", 1,
+                    this.tableRecords(derClient, reloadedTerminal, tmkDefinitionId).size());
+            TestCase.assertTrue("The other terminal must not acquire an IPEK entry",
+                    ipekEntries(derClient, otherTerminal, ipekDefinitionId).isEmpty());
+        }
+    }
+
+    private void assertIpekActionRejected(WebSocketASNDERClient derClient, Form terminal, String expectedMessage) {
+        try {
+            this.execCustomAction(derClient, derClient.requestFullPayloadPopulate(),
+                    new CustomWebAction(terminal, "Generate DUKPT Key and Export Under TMK"));
+            TestCase.fail("Expected IPEK action to reject invalid " + expectedMessage + " configuration");
+        } catch (FluidClientException expected) {
+            TestCase.assertTrue("Expected a " + expectedMessage + " validation failure: " + expected.getMessage(),
+                    expected.getMessage() != null && expected.getMessage().contains(expectedMessage));
+        }
+    }
+
+    private List<Form> ipekEntries(WebSocketASNDERClient derClient, Form terminal, Long definitionId) {
+        try {
+            List<Form> entries = this.tableRecords(derClient, terminal, definitionId);
+            return entries == null ? java.util.Collections.emptyList() : entries;
+        } catch (FluidClientException error) {
+            if (error.getErrorCode() != NO_RESULT) throw error;
+            return java.util.Collections.emptyList();
+        }
+    }
+
+    private static void updateFixtureFields(FormContainerClient forms, Long formId, Field... fields) {
+        Form reference = new Form(formId);
+        forms.lockFormContainer(reference, null);
+        try {
+            Form stored = forms.getFormContainerById(formId);
+            Form update = new Form(formId);
+            update.setFormType(stored.getFormType());
+            update.setTitle(stored.getTitle());
+            for (Field field : fields) {
+                update.setFieldValue(field.getFieldName(), field.getFieldValue(), field.getTypeAsEnum());
+            }
+            forms.updateFormContainer(update);
+        } finally {
+            forms.unLockFormContainer(reference, false);
+        }
     }
 
     @Test
