@@ -1551,31 +1551,34 @@ character to be even.
             TestCase.assertEquals("Expected one BDK fixture", 1, bdks.size());
             Long bdkId = bdks.get(0).getForm().getId();
             // Fix the derivation identifiers so the resulting initial KSN has an independent expectation.
-            updateFixtureFields(forms, bdkId, new Field("Key Set Identifier", "303950", Field.Type.Text));
-            Form bdk = forms.getFormContainerById(bdkId);
-            updateFixtureFields(forms, terminalId,
+            Form bdk = updateFixtureFields(forms, bdkId,
+                    new Field("Key Set Identifier", "303950", Field.Type.Text));
+            terminal = updateFixtureFields(forms, terminalId,
                     new Field("Device ID", "12342468", Field.Type.Text),
                     new Field("IPEK Purpose", new MultiChoice("PIN"), Field.Type.MultipleChoice),
                     new Field("BDK Alias", new MultiChoice(), Field.Type.MultipleChoice),
                     new Field("TMK Entry ID", tmk.getId(), Field.Type.Decimal));
 
             // A missing BDK must fail without leaving a partial IPEK row behind.
-            terminal = forms.getFormContainerById(terminalId);
-            TestCase.assertTrue(UtilGlobal.isBlank(terminal.getFieldValueAsString("BDK Alias")));
-            assertIpekActionRejected(derClient, terminal, "BDK");
+            assertIpekSelection(terminal, null, tmk.getId());
+            assertIpekActionRejected(derClient, terminal, "BDK Alias is required");
             TestCase.assertTrue(ipekEntries(derClient, terminal, ipekDefinitionId).isEmpty());
 
             // A valid key from a different terminal must never be accepted as this terminal's TMK.
-            updateFixtureFields(forms, terminalId,
+            terminal = updateFixtureFields(forms, terminalId,
                     new Field("BDK Alias", new MultiChoice(this.lastBdk), Field.Type.MultipleChoice),
                     new Field("TMK Entry ID", otherTerminalTmk.getId(), Field.Type.Decimal));
-            terminal = forms.getFormContainerById(terminalId);
-            assertIpekActionRejected(derClient, terminal, "TMK");
+            assertIpekSelection(terminal, this.lastBdk, otherTerminalTmk.getId());
+            assertIpekActionRejected(derClient, terminal,
+                    "Selected TMK Entry ID does not identify an imported TMK on this POS Terminal");
             TestCase.assertTrue(ipekEntries(derClient, terminal, ipekDefinitionId).isEmpty());
 
-            updateFixtureFields(forms, terminalId,
+            terminal = updateFixtureFields(forms, terminalId,
                     new Field("TMK Entry ID", tmk.getId(), Field.Type.Decimal));
-            terminal = forms.getFormContainerById(terminalId);
+            assertIpekSelection(terminal, this.lastBdk, tmk.getId());
+            bdk = forms.getFormContainerById(bdkId);
+            TestCase.assertEquals("The persisted BDK derivation identifier must survive fixture updates",
+                    "303950", bdk.getFieldValueAsString("Key Set Identifier"));
             CustomWebAction result = this.execCustomAction(derClient, derClient.requestFullPayloadPopulate(),
                     new CustomWebAction(terminal, "Generate DUKPT Key and Export Under TMK"));
             TestCase.assertNotNull(result);
@@ -1625,9 +1628,9 @@ character to be even.
         try {
             this.execCustomAction(derClient, derClient.requestFullPayloadPopulate(),
                     new CustomWebAction(terminal, "Generate DUKPT Key and Export Under TMK"));
-            TestCase.fail("Expected IPEK action to reject invalid " + expectedMessage + " configuration");
+            TestCase.fail("Expected IPEK validation failure: " + expectedMessage);
         } catch (FluidClientException expected) {
-            TestCase.assertTrue("Expected a " + expectedMessage + " validation failure: " + expected.getMessage(),
+            TestCase.assertTrue("Expected validation reason '" + expectedMessage + "', received: " + expected.getMessage(),
                     expected.getMessage() != null && expected.getMessage().contains(expectedMessage));
         }
     }
@@ -1642,7 +1645,23 @@ character to be even.
         }
     }
 
-    private static void updateFixtureFields(FormContainerClient forms, Long formId, Field... fields) {
+    private static void assertIpekSelection(Form terminal, String bdkAlias, Long tmkEntryId) {
+        if (bdkAlias == null) {
+            TestCase.assertTrue("The missing-BDK case must have no selected BDK",
+                    UtilGlobal.isBlank(terminal.getFieldValueAsString("BDK Alias")));
+        } else {
+            TestCase.assertEquals("The selected BDK must be persisted before invoking the web action",
+                    bdkAlias, terminal.getFieldValueAsString("BDK Alias"));
+        }
+        TestCase.assertEquals("IPEK Purpose must survive fixture updates",
+                "PIN", terminal.getFieldValueAsString("IPEK Purpose"));
+        TestCase.assertEquals("Device ID must survive fixture updates",
+                "12342468", terminal.getFieldValueAsString("Device ID"));
+        TestCase.assertEquals("The selected TMK entry must be persisted before invoking the web action",
+                tmkEntryId, terminal.getFieldValueAsLong("TMK Entry ID"));
+    }
+
+    private static Form updateFixtureFields(FormContainerClient forms, Long formId, Field... fields) {
         Form reference = new Form(formId);
         forms.lockFormContainer(reference, null);
         try {
@@ -1657,6 +1676,22 @@ character to be even.
         } finally {
             forms.unLockFormContainer(reference, false);
         }
+        // Verify a fresh server read, rather than trusting the update response to echo supplied values.
+        Form reloaded = forms.getFormContainerById(formId);
+        for (Field field : fields) {
+            String name = field.getFieldName();
+            String message = "Fixture field '" + name + "' was not persisted on form " + formId;
+            if (field.getTypeAsEnum() == Field.Type.Decimal) {
+                TestCase.assertEquals(message, field.getFieldValueAsLong(), reloaded.getFieldValueAsLong(name));
+            } else if (field.getTypeAsEnum() == Field.Type.MultipleChoice
+                    && UtilGlobal.isBlank(field.getFieldValueAsString())) {
+                // Clearing a selection may remove the field value entirely or return an empty selection.
+                TestCase.assertTrue(message, UtilGlobal.isBlank(reloaded.getFieldValueAsString(name)));
+            } else {
+                TestCase.assertEquals(message, field.getFieldValueAsString(), reloaded.getFieldValueAsString(name));
+            }
+        }
+        return reloaded;
     }
 
     @Test
