@@ -234,6 +234,7 @@
   {"client": "com.fluidbpm.ws.client.v1.role.RoleClient", "method": "getRoleById", "types": ["Long"], "verbs": ["POST"], "paths": ["/v1/role/get_by_id"]},
   {"client": "com.fluidbpm.ws.client.v1.role.RoleClient", "method": "getRoleByName", "types": ["String"], "verbs": ["POST"], "paths": ["/v1/role/get_by_id"]},
   {"client": "com.fluidbpm.ws.client.v1.role.RoleClient", "method": "getAllRoles", "types": [], "verbs": ["POST"], "paths": ["/v1/role/get_all_roles"]},
+  {"client": "com.fluidbpm.ws.client.v1.schedule.ScheduleClient", "method": "upsertSchedule", "types": ["Schedule"], "verbs": ["PUT"], "paths": ["/v1/schedule/upsert"]},
   {"client": "com.fluidbpm.ws.client.v1.sqlutil.SQLUtilClient", "method": "getTableForms", "types": ["Form", "boolean"], "verbs": ["POST"], "paths": ["/v1/sql_util/form/get_table_forms_by_electronic_form_id"]},
   {"client": "com.fluidbpm.ws.client.v1.sqlutil.SQLUtilClient", "method": "getTableForms", "types": ["Form", "boolean", "Long"], "verbs": ["POST"], "paths": ["/v1/sql_util/form/get_table_forms_by_electronic_form_id"]},
   {"client": "com.fluidbpm.ws.client.v1.sqlutil.SQLUtilClient", "method": "getTableForms", "types": ["Form", "boolean", "Optional"], "verbs": ["POST"], "paths": ["/v1/sql_util/form/get_table_forms_by_electronic_form_id"]},
