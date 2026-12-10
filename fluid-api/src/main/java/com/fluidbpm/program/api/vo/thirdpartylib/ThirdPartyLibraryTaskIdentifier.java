@@ -51,7 +51,8 @@ public class ThirdPartyLibraryTaskIdentifier extends ABaseFluidGSONObject {
         CustomProgram,
         CustomWebAction,
         CustomScheduledAction,
-        CalculatedFieldAction
+        CalculatedFieldAction,
+        CustomViewFilter
     }
 
     /**
