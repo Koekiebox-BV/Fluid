@@ -16,6 +16,7 @@
 package com.fluidbpm.ws.client.v1.config;
 
 import com.fluidbpm.program.api.vo.config.Configuration;
+import com.fluidbpm.program.api.vo.field.Field;
 import com.fluidbpm.program.api.vo.flow.Flow;
 import com.fluidbpm.program.api.vo.flow.FlowStep;
 import com.fluidbpm.program.api.vo.form.Form;
@@ -29,6 +30,7 @@ import com.fluidbpm.ws.client.v1.ABaseTestCase;
 import com.fluidbpm.ws.client.v1.flow.FlowClient;
 import com.fluidbpm.ws.client.v1.flow.FlowStepClient;
 import com.fluidbpm.ws.client.v1.form.FormDefinitionClient;
+import com.fluidbpm.ws.client.v1.form.FormFieldClient;
 import com.fluidbpm.ws.client.v1.user.LoginClient;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -75,15 +77,14 @@ public class TestThirdPartyLibraryUpdateIntegration extends ABaseTestCase {
                  FlowClient flows = new FlowClient(BASE_URL, ticket);
                  FlowStepClient steps = new FlowStepClient(BASE_URL, ticket);
                  FormDefinitionClient forms = new FormDefinitionClient(BASE_URL, ticket);
+                 FormFieldClient fields = new FormFieldClient(BASE_URL, ticket);
                  RunnerFixture runner = new RunnerFixture()) {
                 assertTrue("Runner update integration requires an empty third-party action registry",
                         identifiers(config).isEmpty());
                 String prefix = "Runner update " + UUID.randomUUID();
-                try (OwnedResources owned = new OwnedResources(config, flows, forms, prefix)) {
+                try (OwnedResources owned = new OwnedResources(config, flows, forms, fields, prefix)) {
                     owned.configureRunner(runner.url());
-                    Form form = new Form(prefix + " form");
-                    form.setFormDescription("Disposable runner update integration form");
-                    owned.form = forms.createFormDefinition(form);
+                    owned.createForm(prefix + " form");
                     owned.flow = flows.createFlow(new Flow(prefix + " flow", "Disposable runner update integration flow"));
                     FlowStep seed = new FlowStep("Seed runner", "Create the disposable external runner", owned.flow);
                     seed.setFlowStepType(FlowStep.StepType.JAVA_PROGRAM);
@@ -239,23 +240,38 @@ public class TestThirdPartyLibraryUpdateIntegration extends ABaseTestCase {
         return result;
     }
 
-    private static final class OwnedResources implements AutoCloseable {
+    static final class OwnedResources implements AutoCloseable {
         final ConfigurationClient config;
         final FlowClient flows;
         final FormDefinitionClient forms;
+        final FormFieldClient fields;
         final String seedName;
         String oldRunnerUrl;
         boolean runnerUrlChanged;
         boolean seedAttempted;
         Form form;
+        Field field;
         Flow flow;
         Long libraryId;
 
-        OwnedResources(ConfigurationClient config, FlowClient flows, FormDefinitionClient forms, String prefix) {
+        OwnedResources(ConfigurationClient config, FlowClient flows, FormDefinitionClient forms,
+                FormFieldClient fields, String prefix) {
             this.config = config;
             this.flows = flows;
             this.forms = forms;
+            this.fields = fields;
             this.seedName = prefix + " seed";
+        }
+
+        void createForm(String name) {
+            Field field = new Field(name.replace("-", "") + " field");
+            field.setFieldDescription("Disposable runner update integration field");
+            this.field = this.fields.createFieldTextPlain(field);
+
+            Form form = new Form(name);
+            form.setFormDescription("Disposable runner update integration form");
+            form.setFormFields(Collections.singletonList(this.field));
+            this.form = this.forms.createFormDefinition(form);
         }
 
         void configureRunner(String url) {
@@ -283,6 +299,7 @@ public class TestThirdPartyLibraryUpdateIntegration extends ABaseTestCase {
             if (this.libraryId != null) failure = cleanup(failure,
                     () -> this.config.deleteThirdPartyLibrary(new ThirdPartyLibrary(this.libraryId)));
             if (this.form != null) failure = cleanup(failure, () -> this.forms.deleteFormDefinition(this.form));
+            if (this.field != null) failure = cleanup(failure, () -> this.fields.deleteField(this.field));
             if (this.runnerUrlChanged) failure = cleanup(failure,
                     () -> this.config.upsertConfiguration(RUNNER_URL, this.oldRunnerUrl));
             if (failure instanceof Exception) throw (Exception) failure;
