@@ -26,6 +26,7 @@ import com.fluidbpm.ws.client.v1.flow.RouteFieldClient;
 import com.fluidbpm.ws.client.v1.form.FormDefinitionClient;
 import com.fluidbpm.ws.client.v1.form.FormFieldClient;
 import com.fluidbpm.ws.client.v1.role.RoleClient;
+import com.fluidbpm.ws.client.v1.schedule.ScheduleClient;
 import com.fluidbpm.ws.client.v1.user.UserFieldClient;
 import com.fluidbpm.ws.client.v1.userquery.UserQueryClient;
 import lombok.Builder;
@@ -68,6 +69,7 @@ public class MigratorPlan {
         private MigratorUserQuery.MigrateOptUserQuery[] userQueries;
         private MigratorRoleAndPermissions.MigrateOptRole[] roles;
         private MigratorConfig.MigrateOptConfig config;
+        private MigratorSchedule.MigrateOptSchedule[] schedules;
     }
 
     /**
@@ -164,6 +166,15 @@ public class MigratorPlan {
             // 11. Perform WebKit workspace behavior updates in bulk:
             if (migratePlan.flowViewGroups != null && migratePlan.flowViewGroups.hasGroups()) {
                 MigratorFlow.migrateWebKitViewGroups(fc, migratePlan.flowViewGroups);
+            }
+
+            // 12. Create schedules after their forms, programs, roles and configuration exist:
+            if (migratePlan.schedules != null && migratePlan.schedules.length > 0) {
+                try (ScheduleClient sc = new ScheduleClient(url, serviceTicket)) {
+                    for (MigratorSchedule.MigrateOptSchedule schedule : migratePlan.schedules) {
+                        MigratorSchedule.migrateSchedule(sc, schedule);
+                    }
+                }
             }
         }
     }

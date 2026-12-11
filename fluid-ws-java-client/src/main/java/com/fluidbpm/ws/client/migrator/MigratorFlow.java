@@ -152,6 +152,14 @@ public class MigratorFlow {
         if (!opts.hasSteps()) return;
 
         for (MigrateOptFlowStep stepToMigrate : opts.flowSteps) {
+            if (stepToMigrate.stepType == StepType.MailCapture && Stream.of(
+                    stepToMigrate.flowRulesEntry, stepToMigrate.flowRulesView, stepToMigrate.flowRulesExit
+            ).anyMatch(rules -> rules != null && rules.length > 0)) {
+                throw new FluidClientException(
+                        "Migration-Flow: Mail Capture routes captured email through Introduction; configure rules there.",
+                        FluidClientException.ErrorCode.ILLEGAL_STATE_ERROR
+                );
+            }
             // Step:
             FlowStep step;
             try {
@@ -173,6 +181,10 @@ public class MigratorFlow {
             // Rules:
             StepType type = StepType.valueOf(step.getFlowStepType());
             switch (type) {
+                case MailCapture:
+                    // A source step: the engine routes newly captured emails to Introduction.
+                    // Existing mailbox configuration is deliberately left unchanged on reruns.
+                break;
                 case Introduction:
                     mergeExitRules(fsrc, step, stepToMigrate.flowRulesExit);
                 break;

@@ -4612,6 +4612,38 @@ public class WS {
         }
 
         /**
+         * The Schedule Web Service mappings.
+         *
+         * @see com.fluidbpm.program.api.vo.schedule.Schedule
+         */
+        public static final class Schedule {
+            private Schedule() {
+            }
+
+            /**
+             * Schedule definition mappings.
+             */
+            public static final class Version1 {
+                public static final String ROOT = "/schedule";
+
+                public static final String UPSERT = "/upsert";
+
+                private Version1() {
+                }
+
+                /**
+                 * Creates a missing schedule definition or returns the existing definition.
+                 *
+                 * @return {@code v1/schedule/upsert}
+                 * @see com.fluidbpm.program.api.vo.schedule.Schedule
+                 */
+                public static final String upsertSchedule() {
+                    return Version.VERSION_1.concat(ROOT).concat(UPSERT);
+                }
+            }
+        }
+
+        /**
          * The Auth0 Web Service mappings.
          *
          * @see com.fluidbpm.program.api.vo.auth0.AccessToken
